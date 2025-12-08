@@ -1,0 +1,117 @@
+# -------- Editable knobs --------
+VM_BOOT_TIMEOUT        = 600
+SSH_GUEST_PORT         = 22
+SSH_HOST_PORT          = 60122
+PUBKEY_SOURCE          = "C:/Users/piset/.ssh/termius/termius_rsa.pub"
+PUBKEY_DESTINATION     = "/tmp/termius_rsa.pub"
+VM_MEMORY              = 4096
+VM_CPU_COUNT           = 4
+# --------------------------------
+
+Vagrant.configure("2") do |config|
+  config.vm.box = "generic/ubuntu2204"
+  # Short, versioned hostname
+  config.vm.hostname = "ubuntu-2204"
+  config.vm.boot_timeout = VM_BOOT_TIMEOUT
+
+  # Make this the canonical SSH rule so Vagrant targets 60122
+  config.vm.network "forwarded_port",
+    guest: SSH_GUEST_PORT,
+    host:  SSH_HOST_PORT,
+    id:    "ssh",
+    auto_correct: true
+
+  # Make `vagrant ssh` use 127.0.0.1:60122 instead of :2222
+  config.ssh.host = "127.0.0.1"
+  config.ssh.port = SSH_HOST_PORT
+
+  # Host-only network by DHCP (don't pin adapter name on Windows)
+  config.vm.network "private_network", type: "dhcp"
+
+  # Don't mount the project dir
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name   = "ubuntu-2204"
+    vb.memory = VM_MEMORY
+    vb.cpus   = VM_CPU_COUNT
+    vb.gui    = false
+    # VB 7.x: avoid serial console noise slowing boot
+    vb.customize ["modifyvm", :id, "--uartmode1", "disconnected"]
+  end
+
+  # VMware Desktop provider configuration per official docs.
+  config.vm.provider "vmware_desktop" do |vmw|
+    vmw.gui = true
+    vmw.vmx["displayName"] = "ubuntu-2204"
+    vmw.vmx["memsize"] = VM_MEMORY.to_s
+    vmw.vmx["numvcpus"] = VM_CPU_COUNT.to_s
+    vmw.vmx["cpuid.coresPerSocket"] = VM_CPU_COUNT.to_s
+    vmw.vmx["ethernet0.connectionType"] = "nat"
+  end
+
+  # Upload your SSH public key for the 'remote' user
+  config.vm.provision "file",
+    source: PUBKEY_SOURCE,
+    destination: PUBKEY_DESTINATION
+
+  # Main provisioner (note the single-quoted heredoc: no Ruby interpolation)
+  config.vm.provision "shell",
+    privileged: true,
+    env: {
+      "PUBKEY_DESTINATION" => PUBKEY_DESTINATION,
+      "SSH_HOST_PORT"      => SSH_HOST_PORT.to_s
+    },
+    inline: <<-'SHELL'
+      set -euxo pipefail
+
+      BASH_PATH="/bin/bash"
+      REMOTE_HOME="/home/remote"
+      PUBKEY="${PUBKEY_DESTINATION}"
+
+      # Ensure group and user
+      getent group remote || groupadd remote
+      if ! id remote >/dev/null 2>&1; then
+        useradd -m -d "${REMOTE_HOME}" -s "$BASH_PATH" -g remote remote
+        passwd -l remote
+        chmod 755 "${REMOTE_HOME}"
+      fi
+
+      # Passwordless sudo
+      install -d -m 755 /etc/sudoers.d
+      echo "remote ALL=(ALL) NOPASSWD:ALL" | tee /etc/sudoers.d/remote >/dev/null
+      chmod 0440 /etc/sudoers.d/remote
+
+      # SSH key setup
+      install -d -m 700 -o remote -g remote "${REMOTE_HOME}/.ssh"
+      touch "${REMOTE_HOME}/.ssh/authorized_keys"
+      chown remote:remote "${REMOTE_HOME}/.ssh/authorized_keys"
+      chmod 600 "${REMOTE_HOME}/.ssh/authorized_keys"
+
+      if [ -f "$PUBKEY" ]; then
+        if ! grep -qxFf "$PUBKEY" "${REMOTE_HOME}/.ssh/authorized_keys"; then
+          cat "$PUBKEY" >> "${REMOTE_HOME}/.ssh/authorized_keys"
+        fi
+        chown remote:remote "${REMOTE_HOME}/.ssh/authorized_keys"
+        rm -f "$PUBKEY"
+      fi
+
+      # Harden SSH
+      sed -i '/^#\?PasswordAuthentication/d' /etc/ssh/sshd_config
+      echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config
+      sed -i '/^#\?PermitRootLogin/d' /etc/ssh/sshd_config
+      echo 'PermitRootLogin no' >> /etc/ssh/sshd_config
+      sed -i '/^#\?ChallengeResponseAuthentication/d' /etc/ssh/sshd_config
+      echo 'ChallengeResponseAuthentication no' >> /etc/ssh/sshd_config
+
+      systemctl enable ssh
+      systemctl restart ssh
+
+      passwd -S remote || true
+
+      echo "Provisioned user 'remote' with SSH key and passwordless sudo."
+      echo "After 'vagrant up', connect: ssh -p ${SSH_HOST_PORT} remote@127.0.0.1"
+    SHELL
+end
+
+# Modified by: PISETH Sattya | Network Engineer

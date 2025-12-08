@@ -1,0 +1,31 @@
+# -------- Editable knobs --------
+VM_NAME        = "ubuntu-2204-vsphere"
+VM_MEMORY_MB   = 4096
+VM_CPU_COUNT   = 2
+# --------------------------------
+
+
+# Requires: vagrant plugin install vagrant-vsphere
+# Expects a vSphere template named via VSPHERE_TEMPLATE and access via VSPHERE_HOST.
+Vagrant.configure("2") do |config|
+  config.vm.box = "vsphere" # dummy box shipped with the plugin
+  config.vm.hostname = VM_NAME
+
+  config.vm.provider :vsphere do |vsphere|
+    vsphere.host                 = ENV.fetch("VSPHERE_HOST", "vcenter.example.com")
+    vsphere.user                 = ENV.fetch("VSPHERE_USER", "svc-vagrant@vsphere.local")
+    vsphere.password             = ENV.fetch("VSPHERE_PASSWORD") { raise "Set VSPHERE_PASSWORD" }
+    vsphere.insecure             = true # set false if you have valid certs
+
+    vsphere.compute_resource_name = ENV.fetch("VSPHERE_CLUSTER", "Cluster1")
+    vsphere.data_center_name      = ENV.fetch("VSPHERE_DATACENTER", "DC1")
+    vsphere.resource_pool_name    = ENV.fetch("VSPHERE_RESOURCE_POOL", "Resources")
+    vsphere.template_name         = ENV.fetch("VSPHERE_TEMPLATE", "ubuntu-2204-template")
+    vsphere.name                  = VM_NAME
+
+    vsphere.memory_mb             = VM_MEMORY_MB
+    vsphere.cpu_count             = VM_CPU_COUNT
+    vsphere.network_name          = ENV.fetch("VSPHERE_NETWORK", "VM Network")
+    vsphere.customization_spec_name = ENV["VSPHERE_CUSTOMIZATION_SPEC"] # optional: VMware customization spec
+  end
+end

@@ -1,0 +1,108 @@
+# ----------------------------------------------------------------------
+# The parameter you will change is:
+#   VM_BOOT_TIMEOUT        = How long to wait (seconds) for VM to boot
+#   SSH_GUEST_PORT         = The VM's internal SSH port (default: 22)
+#   SSH_HOST_PORT          = The port you will use to connect to SSH from your host
+#   HOST_ONLY_ADAPTER_NAME = The Host-Only Network Adapter name
+#   PUBKEY_SOURCE          = Path to your SSH public key on host
+#   PUBKEY_DESTINATION     = Path where the public key is uploaded inside VM
+#
+# You will also see these in the echo message at the end.
+# ----------------------------------------------------------------------
+
+VM_BOOT_TIMEOUT        = 1000
+SSH_GUEST_PORT         = 22
+SSH_HOST_PORT          = 60123
+HOST_ONLY_ADAPTER_NAME = "VirtualBox Host-Only Ethernet Adapter #2"
+PUBKEY_SOURCE          = "C:/Users/ADMIN/.ssh/termius/termius_rsa.pub"
+PUBKEY_DESTINATION     = "/tmp/termius_rsa.pub"
+
+Vagrant.configure("2") do |config|
+  config.vm.boot_timeout = VM_BOOT_TIMEOUT
+  config.vm.box = "generic/rhel8"
+  config.vm.hostname = "rhel8-vm"
+
+  config.vm.provider "virtualbox" do |vb|
+    vb.name = "rhel8-v1"
+    vb.memory = 4096
+    vb.cpus = 4
+  end
+
+  config.vm.network "forwarded_port",
+    guest: SSH_GUEST_PORT,
+    host: SSH_HOST_PORT,
+    id: "ssh",
+    auto_correct: true
+
+  config.vm.network "private_network", type: "dhcp", name: HOST_ONLY_ADAPTER_NAME
+
+  config.vm.synced_folder ".", "/vagrant", disabled: true
+
+  config.vm.provision "file",
+    source: PUBKEY_SOURCE,
+    destination: PUBKEY_DESTINATION
+
+  config.vm.provision "shell", privileged: true, inline: <<-SHELL
+    set -e
+
+    BASH_PATH="/bin/bash"
+
+    # Ensure group 'remote' exists
+    getent group remote || groupadd remote
+
+    # Create user 'remote' with primary group 'remote'
+    if ! id remote >/dev/null 2>&1; then
+      useradd -m -d /home/remote -s "$BASH_PATH" -g remote remote
+      passwd -l remote
+      chmod 755 /home/remote
+    fi
+
+    [ -d /etc/sudoers.d ] || mkdir /etc/sudoers.d
+
+    SUDOERS_FILE="/etc/sudoers.d/remote"
+    if [ ! -f "$SUDOERS_FILE" ]; then
+      echo "remote ALL=(ALL) NOPASSWD:ALL" > "$SUDOERS_FILE"
+      chmod 0440 "$SUDOERS_FILE"
+    fi
+
+    REMOTE_HOME="/home/remote"
+    mkdir -p "$REMOTE_HOME/.ssh"
+    chown -R remote:remote "$REMOTE_HOME/.ssh"
+    chmod 700 "$REMOTE_HOME/.ssh"
+    touch "$REMOTE_HOME/.ssh/authorized_keys"
+    chmod 600 "$REMOTE_HOME/.ssh/authorized_keys"
+
+    if [ -f #{PUBKEY_DESTINATION} ]; then
+      grep -qxFf #{PUBKEY_DESTINATION} "$REMOTE_HOME/.ssh/authorized_keys" 2>/dev/null || \
+        cat #{PUBKEY_DESTINATION} >> "$REMOTE_HOME/.ssh/authorized_keys"
+      chown remote:remote "$REMOTE_HOME/.ssh/authorized_keys"
+      rm -f #{PUBKEY_DESTINATION}
+    fi
+
+    # Harden SSH config
+    sed -i '/^#\\?PasswordAuthentication/d' /etc/ssh/sshd_config
+    echo 'PasswordAuthentication no' >> /etc/ssh/sshd_config
+
+    sed -i '/^#\\?PermitRootLogin/d' /etc/ssh/sshd_config
+    echo 'PermitRootLogin no' >> /etc/ssh/sshd_config
+
+    sed -i '/^#\\?ChallengeResponseAuthentication/d' /etc/ssh/sshd_config
+    echo 'ChallengeResponseAuthentication no' >> /etc/ssh/sshd_config
+
+    systemctl enable sshd
+    systemctl restart sshd
+
+    # Check if remote account is locked; unlock if necessary
+    REMOTE_STATUS=$(passwd -S remote | awk '{print $2}')
+    if [ "$REMOTE_STATUS" = "L" ]; then
+      echo "Unlocking remote user account..."
+      passwd -u remote
+    fi
+
+    # Confirm remote account status
+    passwd -S remote
+
+    echo "Provisioned user 'remote' with SSH key access and passwordless sudo."
+    echo "Login: vagrant ssh -p #{SSH_HOST_PORT} -l remote"
+  SHELL
+end
